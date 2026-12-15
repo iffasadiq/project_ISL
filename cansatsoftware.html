@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>CanSat / CubeSat Ground Control Station (GCS)</title>
+  
+  <!-- Leaflet CSS for Map -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  
+  <style>
+    :root {
+      --bg-color: #0b0e14;
+      --card-bg: #151a23;
+      --accent-color: #00e5ff;
+      --text-main: #e2e8f0;
+      --text-muted: #94a3b8;
+      --border-color: #232d3f;
+      --danger-color: #ef4444;
+      --warning-color: #f59e0b;
+      --success-color: #10b981;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+    body { background-color: var(--bg-color); color: var(--text-main); height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+
+    /* Top Control Bar */
+    header {
+      background-color: var(--card-bg);
+      border-bottom: 1px solid var(--border-color);
+      padding: 10px 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.3);
+    }
+    .brand { font-size: 1.2rem; font-weight: bold; color: var(--accent-color); display: flex; align-items: center; gap: 8px; }
+    .btn-group { display: flex; gap: 8px; }
+    button {
+      background: #1e293b;
+      color: var(--text-main);
+      border: 1px solid var(--border-color);
+      padding: 6px 12px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 0.85rem;
+      transition: all 0.2s ease;
+    }
+    button:hover { background: #334155; border-color: var(--accent-color); }
+    button.btn-accent { background: var(--accent-color); color: #000; font-weight: bold; }
+    button.btn-accent:hover { background: #00b8d4; }
+    button.btn-danger { background: var(--danger-color); color: #fff; font-weight: bold; }
+    button.btn-danger:hover { background: #dc2626; }
+
+    /* Dashboard Layout */
+    .dashboard-grid {
+      display: grid;
+      grid-template-columns: 280px 1fr 340px;
+      grid-template-rows: auto 1fr;
+      gap: 12px;
+      padding: 12px;
+      flex: 1;
+      overflow: hidden;
+    }
+
+    .card {
+      background-color: var(--card-bg);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+    }
+    .card-title {
+      font-size: 0.85rem;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      color: var(--text-muted);
+      margin-bottom: 10px;
+      border-bottom: 1px solid var(--border-color);
+      padding-bottom: 4px;
+      display: flex;
+      justify-content: space-between;
+    }
+
+    /* Left Sidebar: Telemetry & Controls */
+    .telemetry-list { display: flex; flex-direction: column; gap: 8px; font-size: 0.9rem; }
+    .telemetry-item { display: flex; justify-content: space-between; background: rgba(255,255,255,0.03); padding: 6px 8px; border-radius: 4px; }
+    .telemetry-val { font-weight: bold; color: var(--accent-color); }
+
+    .error-code-container {
+      display: flex;
+      gap: 6px;
+      justify-content: center;
+      margin: 10px 0;
+    }
+    .error-digit {
+      width: 40px;
+      height: 48px;
+      background: #0f172a;
+      border: 2px solid var(--border-color);
+      border-radius: 4px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.5rem;
+      font-weight: bold;
+      color: var(--success-color);
+    }
+    .error-digit.fault { color: var(--danger-color); border-color: var(--danger-color); animation: pulse 1s infinite; }
+    @keyframes pulse { 50% { opacity: 0.5; } }
+
+    /* Middle Section: Real-Time Graphs */
+    .graphs-container {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      grid-template-rows: 1fr 1fr;
+      gap: 10px;
+      height: 100%;
+    }
+    .chart-box { position: relative; width: 100%; height: 100%; min-height: 150px; }
+
+    /* Right Sidebar: Tracking, Orientation, Video */
+    #map { height: 100%; min-height: 180px; width: 100%; border-radius: 4px; }
+    #orientation-canvas { width: 100%; height: 180px; background: #0f172a; border-radius: 4px; }
+    #video-stream { width: 100%; height: 150px; background: #000; object-fit: cover; border-radius: 4px; }
+
+    .status-bar {
+      grid-column: span 3;
+      background-color: var(--card-bg);
+      border-top: 1px solid var(--border-color);
+      padding: 4px 12px;
+      font-size: 0.8rem;
+      display: flex;
+      justify-content: space-between;
+      color: var(--text-muted);
+    }
+  </style>
+
+  <!-- External Libraries -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+  <!-- 1. Top Control Bar -->
+  <header>
+    <div class="brand">🚀 CANSAT / CUBESAT GCS</div>
+    <div class="btn-group">
+      <button id="btn-connect" class="btn-accent" onclick="connectSerial()">Connect Hardware</button>
+      <button id="btn-toggle" onclick="toggleTelemetry()">Start Simulation</button>
+      <button onclick="syncPCTime()">Sync PC Time</button>
+      <button onclick="resetPacketCounter()">Reset Packets</button>
+      <button onclick="exportCSV()">Export CSV</button>
+      <button onclick="exportGraph()">Export Graph</button>
+    </div>
+  </header>
+
+  <!-- Dashboard Grid -->
+  <div class="dashboard-grid">
+
+    <!-- Left Column: Controls & Telemetry -->
+    <div style="display:flex; flex-direction:column; gap:12px;">
+      <!-- Mission Controls -->
+      <div class="card">
+        <div class="card-title">Mission Controls</div>
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          <button class="btn-danger" onclick="sendCommand('SEPARATE')">Manual Separation</button>
+          <button class="btn-danger" onclick="sendCommand('PARACHUTE')">Deploy Emergency Parachute</button>
+          <button onclick="sendCommand('REDUNDANT_ACT')">Redundant Activation</button>
+          <div id="command-status" style="font-size: 0.8rem; color: var(--text-muted); text-align: center; margin-top: 4px;">Status: Idle</div>
+        </div>
+      </div>
+
+      <!-- Fault Monitoring -->
+      <div class="card">
+        <div class="card-title">Fault Monitor (4-Digit Error)</div>
+        <div class="error-code-container">
+          <div class="error-digit" id="digit-1">0</div>
+          <div class="error-digit" id="digit-2">0</div>
+          <div class="error-digit" id="digit-3">0</div>
+          <div class="error-digit" id="digit-4">0</div>
+        </div>
+        <div style="font-size:0.75rem; color: var(--text-muted); text-align: center;">[1:Descent | 2:GPS | 3:Payload | 4:Parachute]</div>
+      </div>
+
+      <!-- Telemetry Data Readout -->
+      <div class="card" style="flex:1;">
+        <div class="card-title">Live Telemetry</div>
+        <div class="telemetry-list">
+          <div class="telemetry-item"><span>Packet Count:</span> <span class="telemetry-val" id="val-packets">0</span></div>
+          <div class="telemetry-item"><span>Altitude:</span> <span class="telemetry-val" id="val-alt">0.0 m</span></div>
+          <div class="telemetry-item"><span>Descent Rate:</span> <span class="telemetry-val" id="val-descent">0.0 m/s</span></div>
+          <div class="telemetry-item"><span>Pressure:</span> <span class="telemetry-val" id="val-press">1013 hPa</span></div>
+          <div class="telemetry-item"><span>Temperature:</span> <span class="telemetry-val" id="val-temp">25.0 °C</span></div>
+          <div class="telemetry-item"><span>Battery Voltage:</span> <span class="telemetry-val" id="val-batt">4.2 V</span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Middle Column: Real-Time Graphs -->
+    <div class="card">
+      <div class="card-title">Real-Time Telemetry Graphs</div>
+      <div class="graphs-container">
+        <div class="chart-box"><canvas id="chart-altitude"></canvas></div>
+        <div class="chart-box"><canvas id="chart-descent"></canvas></div>
+        <div class="chart-box"><canvas id="chart-temp-press"></canvas></div>
+        <div class="chart-box"><canvas id="chart-voltage"></canvas></div>
+      </div>
+    </div>
+
+    <!-- Right Column: Tracking, 3D Orientation & Camera -->
+    <div style="display:flex; flex-direction:column; gap:12px;">
+      <!-- Tracking Map -->
+      <div class="card" style="height: 220px;">
+        <div class="card-title">GPS Tracking Map</div>
+        <div id="map"></div>
+      </div>
+
+      <!-- 3D Orientation Visualization -->
+      <div class="card" style="height: 220px;">
+        <div class="card-title">Orientation (3D Horizon)</div>
+        <div id="orientation-canvas"></div>
+      </div>
+
+      <!-- Live Video Stream -->
+      <div class="card" style="flex:1;">
+        <div class="card-title">
+          <span>Camera Stream</span>
+          <button style="padding: 2px 6px; font-size: 0.7rem;" onclick="startCamera()">Start Stream</button>
+        </div>
+        <video id="video-stream" autoplay playsinline muted></video>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- Status Bar -->
+  <div class="status-bar">
+    <span id="status-link">Connection: Disconnected</span>
+    <span id="status-time">PC Time: Synchronized</span>
+  </div>
+
+  <!-- Application Logic -->
+  <script>
+    // --- Global State & Storage ---
+    let telemetryData = [];
+    let isStreaming = false;
+    let packetCounter = 0;
+    let timerInterval = null;
+
+    // --- 1. Real-Time Graphs Setup (Chart.js) ---
+    const createChartConfig = (label, color) => ({
+      type: 'line',
+      data: { labels: [], datasets: [{ label: label, borderColor: color, data: [], fill: false, tension: 0.1, pointRadius: 1 }] },
+      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { labels: { color: '#94a3b8' } } }, scales: { x: { display: false }, y: { ticks: { color: '#94a3b8' }, grid: { color: '#232d3f' } } } }
+    });
+
+    const chartAlt = new Chart(document.getElementById('chart-altitude'), createChartConfig('Altitude (m)', '#00e5ff'));
+    const chartDescent = new Chart(document.getElementById('chart-descent'), createChartConfig('Descent Rate (m/s)', '#ef4444'));
+    const chartTempPress = new Chart(document.getElementById('chart-temp-press'), createChartConfig('Temperature (°C)', '#f59e0b'));
+    const chartVoltage = new Chart(document.getElementById('chart-voltage'), createChartConfig('Battery (V)', '#10b981'));
+
+    function pushChartData(chart, label, value) {
+      chart.data.labels.push(label);
+      chart.data.datasets[0].data.push(value);
+      if (chart.data.labels.length > 30) {
+        chart.data.labels.shift();
+        chart.data.datasets[0].data.shift();
+      }
+      chart.update('none');
+    }
+
+    // --- 2. GPS Map Setup (Leaflet.js) ---
+    const map = L.map('map').setView([28.6139, 77.2090], 15); // Default: New Delhi
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
+    const marker = L.marker([28.6139, 77.2090]).addTo(map);
+    const pathPolyline = L.polyline([], { color: '#00e5ff' }).addTo(map);
+
+    function updateMap(lat, lng) {
+      const newPos = [lat, lng];
+      marker.setLatLng(newPos);
+      pathPolyline.addLatLng(newPos);
+      map.panTo(newPos);
+    }
+
+    // --- 3. 3D Orientation Visualization (Three.js) ---
+    const container = document.getElementById('orientation-canvas');
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(45, container.clientWidth / container.clientHeight, 0.1, 1000);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(container.clientWidth, container.clientHeight);
+    container.appendChild(renderer.domElement);
+
+    const geometry = new THREE.BoxGeometry(2, 0.4, 1);
+    const material = new THREE.MeshBasicMaterial({ color: 0x00e5ff, wireframe: true });
+    const cube = new THREE.Mesh(geometry, material);
+    scene.add(cube);
+    camera.position.z = 4;
+
+    function updateOrientation(pitch, roll, yaw) {
+      cube.rotation.x = pitch * (Math.PI / 180);
+      cube.rotation.y = yaw * (Math.PI / 180);
+      cube.rotation.z = roll * (Math.PI / 180);
+      renderer.render(scene, camera);
+    }
+    updateOrientation(0, 0, 0);
+
+    // --- 4. Telemetry Processing & Error System ---
+    function processPacket(pkt) {
+      packetCounter++;
+      telemetryData.push(pkt);
+
+      // UI Update
+      document.getElementById('val-packets').innerText = packetCounter;
+      document.getElementById('val-alt').innerText = pkt.alt.toFixed(1) + ' m';
+      document.getElementById('val-descent').innerText = pkt.descent.toFixed(1) + ' m/s';
+      document.getElementById('val-press').innerText = pkt.press.toFixed(0) + ' hPa';
+      document.getElementById('val-temp').innerText = pkt.temp.toFixed(1) + ' °C';
+      document.getElementById('val-batt').innerText = pkt.batt.toFixed(2) + ' V';
+
+      // Graph Updates
+      const timeStr = new Date().toLocaleTimeString();
+      pushChartData(chartAlt, timeStr, pkt.alt);
+      pushChartData(chartDescent, timeStr, pkt.descent);
+      pushChartData(chartTempPress, timeStr, pkt.temp);
+      pushChartData(chartVoltage, timeStr, pkt.batt);
+
+      // Update Map & 3D Model
+      updateMap(pkt.lat, pkt.lng);
+      updateOrientation(pkt.pitch, pkt.roll, pkt.yaw);
+
+      // 4-Digit Error Code Evaluation
+      // Digit 1: Descent Rate Fault (outside 8-10 m/s range)
+      const d1 = (pkt.descent < 8.0 || pkt.descent > 10.0) ? 1 : 0;
+      // Digit 2: GPS Fault
+      const d2 = pkt.gpsValid ? 0 : 1;
+      // Digit 3: Payload Separation Status (0 = normal/separated)
+      const d3 = pkt.payloadSeparated ? 0 : 1;
+      // Digit 4: Emergency Parachute Active
+      const d4 = pkt.parachuteActive ? 1 : 0;
+
+      updateErrorDisplay([d1, d2, d3, d4]);
+    }
+
+    function updateErrorDisplay(digits) {
+      digits.forEach((val, index) => {
+        const el = document.getElementById(`digit-${index + 1}`);
+        el.innerText = val;
+        if (val === 1) el.classList.add('fault');
+        else el.classList.remove('fault');
+      });
+    }
+
+    // --- 5. Controls & Simulation ---
+    function toggleTelemetry() {
+      isStreaming = !isStreaming;
+      const btn = document.getElementById('btn-toggle');
+      if (isStreaming) {
+        btn.innerText = "Stop Telemetry";
+        btn.classList.add('btn-danger');
+        let currentAlt = 1000;
+        timerInterval = setInterval(() => {
+          currentAlt -= 9;
+          if (currentAlt < 0) currentAlt = 0;
+          
+          const dummyPacket = {
+            alt: currentAlt,
+            descent: 8.5 + (Math.random() * 3 - 1.5), // dynamic variation
+            press: 1013 - (currentAlt * 0.12),
+            temp: 25 - (currentAlt * 0.0065),
+            batt: 4.2 - (packetCounter * 0.001),
+            lat: 28.6139 + (Math.random() * 0.001),
+            lng: 77.2090 + (Math.random() * 0.001),
+            pitch: Math.sin(packetCounter) * 15,
+            roll: Math.cos(packetCounter) * 15,
+            yaw: (packetCounter * 2) % 360,
+            gpsValid: true,
+            payloadSeparated: true,
+            parachuteActive: false
+          };
+          processPacket(dummyPacket);
+        }, 1000);
+      } else {
+        btn.innerText = "Start Simulation";
+        btn.classList.remove('btn-danger');
+        clearInterval(timerInterval);
+      }
+    }
+
+    function sendCommand(cmd) {
+      document.getElementById('command-status').innerText = `Status: Executed ${cmd}`;
+      setTimeout(() => document.getElementById('command-status').innerText = 'Status: Idle', 3000);
+    }
+
+    function syncPCTime() {
+      document.getElementById('status-time').innerText = "PC Time: Synced (" + new Date().toLocaleTimeString() + ")";
+    }
+
+    function resetPacketCounter() {
+      packetCounter = 0;
+      document.getElementById('val-packets').innerText = "0";
+    }
+
+    // --- 6. Data Export (CSV & Canvas) ---
+    function exportCSV() {
+      if (telemetryData.length === 0) return alert("No telemetry data to export!");
+      let csvContent = "data:text/csv;charset=utf-8,Packet,Altitude,DescentRate,Pressure,Temp,Voltage\n";
+      telemetryData.forEach((d, i) => {
+        csvContent += `${i + 1},${d.alt},${d.descent},${d.press},${d.temp},${d.batt}\n`;
+      });
+      const encodedUri = encodeURI(csvContent);
+      const link = document.createElement("a");
+      link.setAttribute("href", encodedUri);
+      link.setAttribute("download", "cansat_telemetry.csv");
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+
+    function exportGraph() {
+      const link = document.createElement('a');
+      link.download = 'altitude_graph.png';
+      link.href = document.getElementById('chart-altitude').toDataURL();
+      link.click();
+    }
+
+    // --- 7. Live Camera Stream ---
+    async function startCamera() {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+        document.getElementById('video-stream').srcObject = stream;
+      } catch (err) {
+        alert("Camera access failed or denied: " + err.message);
+      }
+    }
+
+    // --- 8. Web Serial API (Microcontroller Integration) ---
+    async function connectSerial() {
+      if (!("serial" in navigator)) return alert("Web Serial API not supported by browser. Use Google Chrome or MS Edge.");
+      try {
+        const port = await navigator.serial.requestPort();
+        await port.open({ baudRate: 9600 });
+        document.getElementById('status-link').innerText = "Connection: Connected (Serial)";
+        
+        const textDecoder = new TextDecoderStream();
+        port.readable.pipeTo(textDecoder.writable);
+        const reader = textDecoder.readable.getReader();
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          // Parse string telemetry stream here (Comma Separated Values)
+          console.log("Serial Input:", value);
+        }
+      } catch (err) {
+        console.error(err);
+      }
+    }
+  </script>
+</body>
+</html>
